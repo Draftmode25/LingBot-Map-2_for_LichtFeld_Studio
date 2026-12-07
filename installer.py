@@ -27,6 +27,14 @@ LINGBOT_ARCHIVE_URL = f"https://github.com/Robbyant/lingbot-map-v2/archive/{LING
 Progress = Callable[[float, str], None]
 
 
+class DependencyCheckError(RuntimeError):
+    """Keep the failure summary and full subprocess output for different audiences."""
+
+    def __init__(self, summary: str, details: str) -> None:
+        super().__init__(f"{summary}\n{details}" if details else summary)
+        self.summary = summary
+
+
 def hardware_report() -> dict[str, object]:
     """Check for usable NVIDIA hardware without importing PyTorch."""
     nvidia_smi = shutil.which("nvidia-smi")
@@ -324,7 +332,21 @@ def install_dependencies(cancel: threading.Event, progress: Progress) -> None:
     if cancel.is_set():
         raise InterruptedError("Dependency installation cancelled")
     _emit(progress, 0.96, "Checking imports in the plugin environment...")
-    import_check = f"""import torch, numpy, scipy, PIL, flashinfer, lingbot_map2
+    _check_dependencies(python, root, progress)
+    if cancel.is_set():
+        raise InterruptedError("Dependency installation cancelled")
+    _emit(progress, 1.0, f"Installation finished. Restart LichtFeld Studio to refresh plugin imports. Model weights (~{MODEL_WEIGHTS_GIB:.1f} GiB) download on the first reconstruction.")
+
+
+def _check_dependencies(python: Path, root: Path, progress: Progress) -> None:
+    import_check = f"""import runpy, sys
+runpy.run_path(sys.argv[1])['load_windows_python_forwarder']()
+try:
+    import cv2
+except (ImportError, OSError) as exc:
+    raise SystemExit(f'OpenCV could not load. Check the Python and Windows runtime DLLs. {{type(exc).__name__}}: {{exc}}')
+import torch, numpy, scipy, PIL, flashinfer
+from lingbot_map2 import GCRStream
 if not torch.cuda.is_available():
     raise SystemExit('PyTorch cannot use CUDA. Check that the NVIDIA driver supports the installed CUDA build.')
 if torch.cuda.get_device_capability(0)[0] < 8:
@@ -333,19 +355,17 @@ if torch.cuda.get_device_properties(0).total_memory < {MINIMUM_REPORTED_VRAM_GIB
     raise SystemExit('CUDA device 0 is below the plugin VRAM floor. Select a GPU with at least {MINIMUM_VRAM_GIB:g} GiB.')
 print('torch', torch.__version__, 'CUDA', torch.version.cuda, 'GPU', torch.cuda.get_device_name(0), 'native BF16 available')
 print('flashinfer', flashinfer.__file__)
-print('lingbot_map2', lingbot_map2.__file__)
-try:
-    import cv2
-    print('opencv', cv2.__version__)
-except Exception as exc:
-    raise SystemExit(f'OpenCV could not load. LingBot needs it for model preprocessing. {{type(exc).__name__}}: {{exc}}')
+print('lingbot_map2', GCRStream.__module__)
+print('opencv', cv2.__version__)
 """
     check = subprocess.run(
-        [str(python), "-c", import_check],
-        cwd=str(root), capture_output=True, text=True, check=False,
+        [str(python), "-X", "utf8", "-c", import_check, str(root / "native_runtime.py")],
+        cwd=root, capture_output=True, encoding="utf-8", errors="replace", check=False,
     )
     if check.returncode:
-        raise RuntimeError(f"Installed packages did not pass the import and CUDA checks: {(check.stderr or check.stdout).strip()}")
+        stderr = check.stderr.strip()
+        reason = stderr.splitlines()[-1] if stderr else f"Python exited with code {check.returncode}."
+        details = "\n".join(part for part in (check.stdout.strip(), stderr) if part)
+        raise DependencyCheckError(f"Dependency check failed. {reason}", details)
     for line in check.stdout.splitlines():
         _emit(progress, 0.99, line)
-    _emit(progress, 1.0, f"Installation finished. Restart LichtFeld Studio to refresh plugin imports. Model weights (~{MODEL_WEIGHTS_GIB:.1f} GiB) download on the first reconstruction.")

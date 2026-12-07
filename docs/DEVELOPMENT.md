@@ -23,6 +23,7 @@
 | [`pyproject.toml`](../pyproject.toml) and [`__init__.py`](../__init__.py) | Plugin metadata and lifecycle |
 | [`panels/main_panel.py`](../panels/main_panel.py) | Panel, background job controls, and dataset loading |
 | [`installer.py`](../installer.py) | Dependency setup, hardware checks, and storage estimates |
+| [`native_runtime.py`](../native_runtime.py) | Loads the Python ABI DLL for Windows vcpkg builds |
 | [`pipeline.py`](../pipeline.py) | Reconstruction stages and dataset output handling |
 | [`extraction.py`](../extraction.py) | Video decoding, image preparation, and sharpness filtering |
 | [`reconstruction.py`](../reconstruction.py) | LingBot-Map streaming inference and GPU cleanup |
@@ -35,7 +36,7 @@ Clone the repository and follow the manual installation instructions in the
 Windows, run this from the checkout root.
 
 ```powershell
-py -m compileall -q __init__.py colmap.py extraction.py installer.py pipeline.py reconstruction.py panels
+py -m compileall -q __init__.py colmap.py extraction.py installer.py native_runtime.py pipeline.py reconstruction.py panels
 ```
 
 In LichtFeld Studio, run **Extract, Reconstruct & Load** on a short indoor

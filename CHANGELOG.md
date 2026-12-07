@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Added a live elapsed timer and a final duration for reconstruction.
+- Fixed OpenCV loading in Windows vcpkg builds and made setup display the
+  dependency check failure ahead of compiler warnings.
+
 ## 0.2.0
 
 First public version of the plugin.

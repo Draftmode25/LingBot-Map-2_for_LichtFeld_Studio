@@ -15,6 +15,7 @@ import lichtfeld as lf
 
 from ..colmap import DEPTH_MARKER
 from ..installer import (
+    DependencyCheckError,
     ESTIMATED_ENV_GIB,
     LOW_FREE_VRAM_GIB,
     LINGBOT_REVISION,
@@ -95,6 +96,8 @@ def _short_message(message: str) -> str:
 
 
 def _error_message(exc: Exception) -> str:
+    if isinstance(exc, DependencyCheckError):
+        return _short_message(exc.summary)
     message = str(exc).strip() or type(exc).__name__
     if "Ninja build failed" in message:
         return "FlashInfer could not build a CUDA kernel. See the LichtFeld log for the compiler error."
@@ -160,6 +163,8 @@ class LingBotMapPanel(lf.ui.Panel):
         self._job = ""
         self._status = ""
         self._progress = 0.0
+        self._job_started_at = 0.0
+        self._job_elapsed: float | None = None
         self._failed = False
         self._pending_error: str | None = None
         self._finished_dataset: tuple[Path, bool] | None = None
@@ -233,6 +238,8 @@ class LingBotMapPanel(lf.ui.Panel):
             self._status = "Starting " + name.lower() + "..."
             self._progress = 0.0
             self._failed = False
+            self._job_started_at = monotonic()
+            self._job_elapsed = None
 
         def progress(fraction: float, message: str) -> None:
             with self._lock:
@@ -249,6 +256,9 @@ class LingBotMapPanel(lf.ui.Panel):
                     self._pending_error = f"LingBot-Map {name.lower()} failed: {type(exc).__name__}: {exc}"
                     self._status = _error_message(exc)
                     self._failed = True
+            finally:
+                with self._lock:
+                    self._job_elapsed = monotonic() - self._job_started_at
 
         self._worker = threading.Thread(target=worker, name=f"lingbot-{name.lower()}", daemon=True)
         self._worker.start()
@@ -692,10 +702,18 @@ class LingBotMapPanel(lf.ui.Panel):
         busy = self._busy()
         with self._lock:
             status, progress, failed, job = self._status, self._progress, self._failed, self._job
+            elapsed, started_at = self._job_elapsed, self._job_started_at
         if busy or status:
             ui.separator()
         if busy:
             ui.progress_bar(progress, f"{progress:.0%}")
+        if job == "Reconstruction":
+            seconds = int(monotonic() - started_at if elapsed is None else elapsed)
+            minutes, seconds = divmod(seconds, 60)
+            hours, minutes = divmod(minutes, 60)
+            duration = f"{hours}h {minutes:02d}m {seconds:02d}s" if hours else f"{minutes}m {seconds:02d}s"
+            label = "Reconstruction time" if progress >= 1.0 else "Elapsed"
+            ui.label(f"{label} {duration}")
         if status:
             if failed:
                 ui.text_colored(status, (1.0, 0.4, 0.3, 1.0))

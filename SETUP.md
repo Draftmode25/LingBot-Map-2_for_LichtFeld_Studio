@@ -50,6 +50,9 @@ Reconstruction needs at least eight usable frames. Start with a short
 walkthrough at 3 frames per second. The first online run downloads model weights
 if they are missing and may pause while FlashInfer builds its CUDA kernels.
 The plugin releases inference VRAM before opening the dataset.
+The elapsed timer starts with frame preparation and stops after dataset export.
+It includes any first-run model download or kernel compilation and stays visible
+after the job finishes. Training time is tracked separately by LichtFeld.
 
 Auto-level estimates vertical from the camera orientations. Depth export saves
 filtered float TIFF sidecars in depths/ and enables **Use Depth Loss** on
