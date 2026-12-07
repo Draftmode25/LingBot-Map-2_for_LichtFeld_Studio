@@ -1,30 +1,48 @@
-# Setup and usage
+# Installation and User Guide
 
-## Setup
+## Install from LichtFeld Studio
 
-1. To install from GitHub, paste the repository URL into LichtFeld Studio's
-   Plugin Marketplace. For a manual install, extract the repository ZIP and
-   copy the folder containing `pyproject.toml` to `%USERPROFILE%\.lichtfeld\plugins\`.
-2. Open **LingBot-Map-2** in the plugin manager and load it, then open the
-   **LingBot-Map 2** panel.
-3. In **Setup**, check hardware and storage, then click **Install Dependencies**.
-   Restart LichtFeld Studio after the installation finishes.
+Use LichtFeld Studio 0.4.2 or newer with plugin API 1.
+
+1. Click the puzzle-piece icon at the bottom of the left toolbar to open the
+   **Plugin Marketplace**.
+
+   ![LichtFeld Studio viewport with an arrow pointing at the Plugin Marketplace icon](docs/assets/open-plugin-marketplace.png)
+
+2. Expand **GitHub URL or shorthand**, paste the repository URL below, and
+   click **Install**.
+
+   ```text
+   https://github.com/Draftmode25/LingBot-Map-2_for_LichtFeld_Studio
+   ```
+
+   ![Plugin Marketplace with the repository URL entered and an arrow pointing at the Install button](docs/assets/install-from-github.png)
+
+3. Find **LingBot-Map-2** in the plugin manager and click **Load** if it is
+   inactive. Open the **LingBot-Map 2** viewport tab.
+4. In **Setup**, review the hardware, storage, and **LingBot License**. Select
+   **Install Dependencies**, then restart LichtFeld Studio when setup finishes.
+
+For a manual Windows installation, extract the GitHub source ZIP and copy the
+folder containing `pyproject.toml` and `__init__.py` under
+`%USERPROFILE%\.lichtfeld\plugins\`. Restart LichtFeld Studio to discover the
+plugin, then follow steps 3 and 4.
+
+## Hardware and storage
 
 Reconstruction requires an NVIDIA GPU with native BF16 support. The installer
 uses PyTorch 2.8 with CUDA 12.8. The plugin checks for an 8 GiB GPU and recommends
 16 GiB. Free VRAM requirements depend on the model and number of retained
 keyframes. Allow about 12 GiB for Python dependencies and another 4.5 GiB for the
-default model. FlashInfer may need the CUDA toolkit and Visual Studio C++ build
-tools on Windows when it compiles kernels for the first run.
-
-If dependency installation fails, see the LichtFeld application log for the
-error and use **Repair Dependencies** after addressing it. FFmpeg on PATH speeds
-up video extraction when available. LingBot uses OpenCV for model preprocessing.
+default model. Keep about 20 GiB free for setup, plus room for datasets.
 
 ## Reconstruct
 
 1. Choose **Video** or **Image folder** and select a source.
-2. Choose the output folder. Each source gets a subfolder named after it.
+2. Choose the output folder. Each source gets a subfolder named after it. The
+   plugin reopens a completed dataset in that subfolder by default. Enable
+   **Create a separate dataset** under **Advanced settings** to run again with
+   different settings while keeping the earlier result.
 3. Click **Extract, Reconstruct & Load**. When the dataset opens, start training
    in LichtFeld using the normal training controls.
 
@@ -54,3 +72,19 @@ separate dataset** in Advanced settings. This preserves the earlier output.
 **Setup → LingBot License** opens the full CC BY-NC 4.0 text and the attribution
 notice. See [Third-Party Notices](THIRD_PARTY_NOTICES.md) for download sources
 and the other upstream license terms.
+
+## Troubleshooting
+
+- **Setup fails.** Read the error in the LichtFeld application log. Fix the
+  reported problem and select **Repair Dependencies** if available.
+- **The first reconstruction pauses before processing frames.** Check the
+  status for the model download or FlashInfer compilation. On Windows,
+  compilation may require the CUDA Toolkit and Visual Studio C++ Build Tools
+  with the Windows SDK.
+- **Video extraction fails.** The plugin prefers FFmpeg on PATH and can fall
+  back to OpenCV. OpenCV is also used by LingBot for model preprocessing.
+- **Reconstruction runs out of GPU memory.** Stop training and close other GPU
+  workloads. Try fewer frames or increase **Keyframe interval** to retain fewer
+  frames in the model cache.
+- **Depth loss is unavailable.** Check that the dataset contains a `depths/`
+  folder and that your LichtFeld build exposes **Use Depth Loss** in training.

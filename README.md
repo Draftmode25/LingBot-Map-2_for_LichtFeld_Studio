@@ -4,21 +4,35 @@ Reconstruct a video or image sequence into a COLMAP dataset. Open the cameras,
 initial point cloud, and optional depth maps in LichtFeld Studio for Gaussian
 splat training.
 
-Install from the repository URL in LichtFeld Studio's Plugin Marketplace,
-or extract the source ZIP into a folder under `%USERPROFILE%\.lichtfeld\plugins\`.
-The plugin folder must contain `pyproject.toml` and `__init__.py` at its top level.
-Look for **LingBot-Map-2** in the plugin manager and **LingBot-Map 2** in the viewport tabs.
-
 - **Setup** checks hardware and installs reconstruction dependencies.
 - **Reconstruct** extracts frames, builds a dataset, and opens it in the scene.
 - **Open Dataset** opens a saved reconstruction directly from disk.
 
-See the [setup and usage guide](SETUP.md).
+## Documentation
+
+- [Installation and User Guide](SETUP.md) walks through the LichtFeld Plugin
+  Marketplace with screenshots and explains how to reconstruct and reopen a dataset.
+- [Development Guide](docs/DEVELOPMENT.md) explains the reconstruction pipeline,
+  repository layout, and how to test a local checkout.
+- [Changelog](CHANGELOG.md) lists the changes in each release.
+
+## Project status and maintenance
+
+I built this independent community plugin and am sharing it for others to try.
+I work on it in my spare time and have no regular maintenance or update
+schedule. I may revisit it if there is enough interest and I have time.
+Compatibility updates and support are best effort.
+
+## Development disclosure
+
+I developed this plugin with substantial assistance from OpenAI Codex. The
+plugin is provided as is, without warranty, to the extent permitted by
+applicable law. Use it at your own risk and keep backups of important work.
+See the [GPL-3.0 license](LICENSE) for the warranty and liability terms.
 
 ## License & Third-Party Attribution
 
-The original plugin wrapper is licensed under [GPL-3.0-only](LICENSE) and is
-provided as is, without warranty, as described in the license.
+The original plugin wrapper is licensed under [GPL-3.0-only](LICENSE).
 
 The Robbyant Team licenses its original LingBot-Map 2.0 code and Base Streaming
 weights under [CC BY-NC 4.0](LICENSES/CC-BY-NC-4.0.txt). Components incorporated
