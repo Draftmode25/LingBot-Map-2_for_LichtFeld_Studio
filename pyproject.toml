@@ -1,0 +1,15 @@
+[project]
+name = "LingBot-Map-2"
+version = "0.2.0"
+description = "Streaming LingBot-Map 2.0 reconstruction to COLMAP for LichtFeld Studio"
+license = "GPL-3.0-only"
+authors = [{ name = "LichtFeld Studio plugin community" }]
+dependencies = []
+
+[tool.lichtfeld]
+hot_reload = false
+entry_point = "__init__"
+plugin_api = ">=1,<2"
+lichtfeld_version = ">=0.4.2"
+required_features = []
+author = "LichtFeld Studio plugin community"
