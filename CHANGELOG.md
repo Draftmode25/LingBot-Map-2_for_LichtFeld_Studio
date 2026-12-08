@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2
+
+- Dataset imports apply the smallest point size and camera frustum scale after
+  LichtFeld finishes loading, including when the Training tab is active.
+- Automatic frame count samples the full source at the chosen video FPS, up to
+  1,200 frames. Manual caps also spread frames across the full source.
+- Automatic keyframes limit the persistent GPU cache while keeping predictions
+  for every sampled frame.
+
 ## 0.2.1
 
 - Added a live elapsed timer and a final duration for reconstruction.

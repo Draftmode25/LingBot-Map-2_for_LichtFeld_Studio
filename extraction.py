@@ -5,14 +5,17 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
+from math import isfinite
 from pathlib import Path
 from typing import Callable
 
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi"}
+AUTO_FRAME_LIMIT = 1200
 Progress = Callable[[float, str], None]
 
 
@@ -73,17 +76,43 @@ def _write_jpeg(source: Path, destination: Path) -> None:
 
 def _video_duration(video: Path) -> float | None:
     ffprobe = shutil.which("ffprobe")
-    if not ffprobe:
+    if ffprobe:
+        try:
+            result = subprocess.run(
+                [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                 "stream=duration:format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(video)],
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+            if result.returncode == 0:
+                for value in result.stdout.splitlines():
+                    if value.strip() in {"", "N/A"}:
+                        continue
+                    duration = float(value)
+                    if isfinite(duration) and duration > 0:
+                        return duration
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    cv2 = _cv2()
+    if cv2 is None:
         return None
+    capture = cv2.VideoCapture(str(video))
     try:
-        result = subprocess.run(
-            [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(video)],
-            capture_output=True, text=True, timeout=10, check=False,
-        )
-        duration = float(result.stdout.strip())
-        return duration if result.returncode == 0 and duration > 0 else None
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
+        fps = capture.get(cv2.CAP_PROP_FPS)
+        count = capture.get(cv2.CAP_PROP_FRAME_COUNT)
+        return count / fps if isfinite(count) and count > 0 and isfinite(fps) and fps > 0 else None
+    finally:
+        capture.release()
+
+
+def _sample_rate(fps: float, duration: float | None, limit: int) -> float:
+    return min(fps, limit / duration) if duration else fps
+
+
+def _evenly_spaced(paths: list[Path], limit: int) -> list[Path]:
+    if len(paths) <= limit:
+        return paths
+    last = len(paths) - 1
+    return [paths[round(index * last / (limit - 1))] for index in range(limit)]
 
 
 def _extract_ffmpeg(video: Path, temporary: Path, fps: float, max_frames: int, cancel: threading.Event, progress: Progress) -> list[Path]:
@@ -92,10 +121,13 @@ def _extract_ffmpeg(video: Path, temporary: Path, fps: float, max_frames: int, c
         raise FileNotFoundError("ffmpeg was not found on PATH")
     pattern = temporary / "candidate_%08d.jpg"
     duration = _video_duration(video)
-    decode_target = min(duration, max_frames / fps) if duration else None
+    sample_fps = _sample_rate(fps, duration, max_frames)
     started = time.monotonic()
-    progress(0.02, f"Extracting video at {fps:g} FPS, capped at {max_frames} frames. Large videos may take time to decode...")
-    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-stats_period", "0.5", "-progress", "pipe:1", "-i", str(video), "-vf", f"fps={fps:.6f}", "-frames:v", str(max_frames), "-q:v", "2", str(pattern)]
+    progress(0.02, f"Sampling the full video at {sample_fps:.3g} FPS (frame limit {max_frames}).")
+    command = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-stats_period", "0.5", "-progress", "pipe:1",
+        "-i", str(video), "-map", "0:v:0", "-vf", f"fps={sample_fps:.9g}", "-q:v", "2", str(pattern),
+    ]
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", bufsize=1)
     elapsed_output = 0.0
     while True:
@@ -119,9 +151,9 @@ def _extract_ffmpeg(video: Path, temporary: Path, fps: float, max_frames: int, c
                 elapsed_output = max(0.0, float(value) / 1_000_000.0)
             except ValueError:
                 pass
-            if decode_target:
-                fraction = min(0.99, elapsed_output / decode_target)
-                progress(0.02 + 0.13 * fraction, f"Extracting video frames: {elapsed_output:.0f}/{decode_target:.0f} seconds decoded")
+            if duration:
+                fraction = min(0.99, elapsed_output / duration)
+                progress(0.02 + 0.13 * fraction, f"Extracting video frames: {min(elapsed_output, duration):.0f}/{duration:.0f} seconds")
             else:
                 progress(0.02, f"Extracting video frames: {time.monotonic() - started:.0f} seconds elapsed")
     stderr = process.stderr.read() if process.stderr else ""
@@ -138,27 +170,29 @@ def _extract_opencv(video: Path, temporary: Path, fps: float, max_frames: int, c
     if not capture.isOpened():
         raise RuntimeError(f"OpenCV could not open video: {video}")
     source_fps = capture.get(cv2.CAP_PROP_FPS)
-    source_fps = source_fps if source_fps > 0 else fps
-    interval = max(1, int(round(source_fps / fps)))
+    source_fps = source_fps if isfinite(source_fps) and source_fps > 0 else fps
     total_frames = capture.get(cv2.CAP_PROP_FRAME_COUNT)
-    decode_target = min(total_frames, max_frames * interval) if total_frames > 0 else 0
+    duration = total_frames / source_fps if isfinite(total_frames) and total_frames > 0 else None
+    sample_fps = min(source_fps, _sample_rate(fps, duration, max_frames))
+    step = source_fps / sample_fps
+    progress(0.02, f"Sampling the full video at {sample_fps:.3g} FPS (frame limit {max_frames}).")
     candidates: list[Path] = []
     frame_index = 0
     try:
-        while len(candidates) < max_frames:
+        while True:
             _cancelled(cancel)
-            ok, frame = capture.read()
-            if not ok:
+            if not capture.grab():
                 break
-            if frame_index % interval == 0:
+            if frame_index >= round(len(candidates) * step):
+                ok, frame = capture.retrieve()
                 path = temporary / f"candidate_{len(candidates) + 1:08d}.jpg"
-                if not cv2.imwrite(str(path), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95]):
-                    raise RuntimeError(f"OpenCV could not write frame {frame_index}")
+                if not ok or not cv2.imwrite(str(path), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95]):
+                    raise RuntimeError(f"OpenCV could not decode or write frame {frame_index}")
                 candidates.append(path)
             frame_index += 1
             if frame_index % 120 == 0:
-                fraction = min(1.0, frame_index / decode_target) if decode_target > 0 else 0.0
-                progress(0.02 + 0.13 * fraction, f"Decoding video frame {frame_index:.0f}" + (f"/{decode_target:.0f} sampled range" if decode_target > 0 else ""))
+                fraction = min(1.0, frame_index / total_frames) if duration else 0.0
+                progress(0.02 + 0.13 * fraction, f"Decoding video frame {frame_index}" + (f"/{total_frames:.0f}" if duration else ""))
     finally:
         capture.release()
     return candidates
@@ -179,8 +213,9 @@ def extract_frames(
     """Write sorted frame_000001.jpg files and return their paths."""
     if not 0.1 <= fps <= 60.0:
         raise ValueError("Target FPS must be between 0.1 and 60.")
-    if max_frames < 8:
-        raise ValueError("Maximum input frames must be at least 8 for streaming initialization.")
+    if max_frames != 0 and max_frames < 8:
+        raise ValueError("Use automatic frame count or choose a maximum of at least 8 frames.")
+    limit = max_frames or AUTO_FRAME_LIMIT
     if blur_threshold < 0:
         raise ValueError("Blur threshold cannot be negative.")
     source = Path(input_path).expanduser().resolve()
@@ -198,15 +233,13 @@ def extract_frames(
     if existing:
         raise FileExistsError(f"Output images folder is not empty: {output}")
 
-    temporary = output.parent / f".{output.name}_extract_tmp"
-    if temporary.exists():
-        shutil.rmtree(temporary)
-    temporary.mkdir(parents=True)
-    try:
+    with tempfile.TemporaryDirectory(prefix=".lingbot_extract_", dir=output.parent) as temp_dir:
+        temporary = Path(temp_dir)
         if is_image_dir:
-            sources = sorted((p for p in source.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS), key=_natural_key)[:max_frames]
+            sources = sorted((p for p in source.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS), key=_natural_key)
             if not sources:
                 raise ValueError(f"No supported images found in {source}")
+            sources = _evenly_spaced(sources, limit)
             candidates: list[Path] = []
             for i, image in enumerate(sources, 1):
                 _cancelled(cancel)
@@ -216,11 +249,10 @@ def extract_frames(
                 if i % 20 == 0:
                     progress(0.1 * i / len(sources), f"Normalizing images {i}/{len(sources)}")
         else:
-            candidates = []
             try:
-                candidates = _extract_ffmpeg(source, temporary, fps, max_frames, cancel, progress)
+                candidates = _extract_ffmpeg(source, temporary, fps, limit, cancel, progress)
             except FileNotFoundError:
-                candidates = _extract_opencv(source, temporary, fps, max_frames, cancel, progress)
+                candidates = _extract_opencv(source, temporary, fps, limit, cancel, progress)
 
         if blur_filter and _cv2() is None:
             raise RuntimeError("Blur filtering requires opencv-python. Install it, or turn off the blur filter.")
@@ -233,6 +265,7 @@ def extract_frames(
                 progress(0.15 + 0.03 * i / max(1, len(candidates)), f"Filtering frames {i}/{len(candidates)}")
         if len(kept) < 8:
             raise ValueError(f"LingBot-Map streaming needs at least 8 usable frames; found {len(kept)}.")
+        kept = _evenly_spaced(kept, limit)
         frame_paths: list[Path] = []
         for i, candidate in enumerate(kept, 1):
             _cancelled(cancel)
@@ -241,5 +274,3 @@ def extract_frames(
             frame_paths.append(destination)
         progress(0.2, f"Prepared {len(frame_paths)} RGB frames")
         return frame_paths
-    finally:
-        shutil.rmtree(temporary, ignore_errors=True)

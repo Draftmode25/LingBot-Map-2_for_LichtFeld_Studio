@@ -298,6 +298,7 @@ def run_streaming(
     _prepare_flashinfer_cache(progress)
     try:
         from lingbot_map2 import GCRStream, load_model
+        from lingbot_map2.utils.load_fn import exact_keyframe_ids
     except ImportError as exc:
         raise RuntimeError("Could not import lingbot_map2. Install Robbyant's LingBot-Map 2 repository into the plugin environment.") from exc
 
@@ -331,23 +332,27 @@ def run_streaming(
         prefix = int(getattr(getattr(model, "config", None), "scale_frames", 8))
         if len(frame_paths) < prefix:
             raise ValueError(f"This checkpoint needs at least {prefix} initialization frames; found {len(frame_paths)}.")
-        if keyframe_interval < 1:
-            raise ValueError("Persistent keyframe interval must be at least 1.")
+        if keyframe_interval < 0:
+            raise ValueError("Use 0 for automatic keyframes or choose a positive interval.")
         capacity = int(getattr(getattr(model, "config", None), "max_frames", len(frame_paths)))
-        retained = set(range(prefix))
-        retained.update(range(prefix, len(frame_paths), keyframe_interval))
+        if keyframe_interval:
+            retained = set(range(prefix))
+            retained.update(range(prefix, len(frame_paths), keyframe_interval))
+        else:
+            retained = set(exact_keyframe_ids(len(frame_paths), prefix=prefix, num_keyframes=min(capacity, 320)))
         required = len(retained) + int(len(frame_paths) - 1 not in retained)
         if capacity < required:
             raise ValueError(
                 f"This run needs {required} LingBot cache frames but the checkpoint capacity is {capacity}. "
                 "Increase the persistent keyframe interval or lower the maximum input frame count."
             )
+        progress(0.233, f"Reconstructing {len(frame_paths):,} frames with {len(retained):,} persistent keyframes.")
         stream = model.create_stream()  # CPU NumPy outputs keep host VRAM available.
         written = 0
         for raw_index, frame_path in enumerate(frame_paths):
             if cancel.is_set():
                 raise InterruptedError("Cancelled between streaming frames")
-            persistent = raw_index < prefix or (raw_index - prefix) % keyframe_interval == 0
+            persistent = raw_index in retained
             if raw_index == 0:
                 progress(0.235, "Starting first streaming frame. FlashInfer may compile its CUDA kernel on the first run...")
             prediction = stream.online(str(frame_path), persistent=persistent)

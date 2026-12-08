@@ -14,6 +14,7 @@ from typing import Any
 import lichtfeld as lf
 
 from ..colmap import DEPTH_MARKER
+from ..extraction import AUTO_FRAME_LIMIT
 from ..installer import (
     DependencyCheckError,
     ESTIMATED_ENV_GIB,
@@ -30,6 +31,8 @@ from ..pipeline import Progress, is_link, partial_output_files, run_pipeline
 
 
 DEFAULT_MODEL = "robbyant/lingbot-map-v2-base-streaming"
+MIN_POINT_SIZE = 0.001
+MIN_FRUSTUM_SCALE = 0.01
 TABS = ("Reconstruct", "Open Dataset", "Setup")
 PACKAGES = {
     "torch": "PyTorch",
@@ -149,8 +152,9 @@ class LingBotMapPanel(lf.ui.Panel):
         self.fps = 3.0
         self.blur_filter = False
         self.blur_threshold = 50.0
-        self.max_frames = 300
-        self.keyframe_interval = 1
+        self.auto_frame_count = True
+        self.max_frames = AUTO_FRAME_LIMIT
+        self.keyframe_interval = 0
         self.point_budget = 100_000
         self.conf_threshold = 1.5
         self.write_depth_maps = True
@@ -168,6 +172,8 @@ class LingBotMapPanel(lf.ui.Panel):
         self._failed = False
         self._pending_error: str | None = None
         self._finished_dataset: tuple[Path, bool] | None = None
+        self._pending_viewport: tuple[Path, int] | None = None
+        self._viewport_subscription: int | None = None
 
         self._dependencies_cache: tuple[str, ...] | None = None
         self._hardware: dict[str, object] | None = None
@@ -207,6 +213,7 @@ class LingBotMapPanel(lf.ui.Panel):
         panel = cls._active_panel
         if panel is not None:
             panel._cancel.set()
+            panel._clear_import_viewport()
             cls._active_panel = None
 
     def _status_changed(self, message: str, *, failed: bool = False) -> None:
@@ -290,6 +297,9 @@ class LingBotMapPanel(lf.ui.Panel):
         if self._training_active():
             self._status_changed("Stop training before starting reconstruction.", failed=True)
             return
+        if not self.auto_frame_count and self.max_frames < 8:
+            self._status_changed("Set Maximum frames to at least 8 or turn on automatic frame count.", failed=True)
+            return
         if self._missing_dependencies():
             self._status_changed("Open Setup to install the reconstruction dependencies.", failed=True)
             self._select_tab("Setup")
@@ -309,7 +319,7 @@ class LingBotMapPanel(lf.ui.Panel):
             "fps": self.fps,
             "blur_filter": self.blur_filter,
             "blur_threshold": self.blur_threshold,
-            "max_frames": self.max_frames,
+            "max_frames": 0 if self.auto_frame_count else self.max_frames,
             "keyframe_interval": self.keyframe_interval,
             "point_budget": self.point_budget,
             "conf_threshold": self.conf_threshold,
@@ -395,13 +405,65 @@ class LingBotMapPanel(lf.ui.Panel):
                 return
 
             detail = self._configure_training_depth(dataset, use_depth)
+            self._watch_import_viewport(dataset)
             lf.load_file(str(dataset), is_dataset=True)
             self.dataset_path = str(dataset)
             self._status_changed(f"Opening {dataset.name} in LichtFeld." + (f" {detail}" if detail else ""))
             lf.log.info(f"LingBot-Map requested dataset import: {dataset}")
         except Exception as exc:
+            self._clear_import_viewport()
             self._status_changed(f"Could not open dataset. {_error_message(exc)}", failed=True)
             lf.log.error(f"LingBot-Map could not open dataset {path}: {exc}")
+
+    def _watch_import_viewport(self, dataset: Path) -> None:
+        self._clear_import_viewport()
+        generation = getattr(lf, "get_scene_generation", None)
+        if generation is None:
+            return
+        self._pending_viewport = (dataset, generation())
+        try:
+            self._viewport_subscription = lf.ui.store.subscribe("import_overlay_state", self._import_state_changed)
+        except (AttributeError, RuntimeError, ValueError):
+            # Older hosts can still apply the settings on the next panel draw.
+            pass
+
+    def _clear_import_viewport(self) -> None:
+        subscription = self._viewport_subscription
+        self._viewport_subscription = None
+        self._pending_viewport = None
+        if subscription is not None:
+            lf.ui.store.unsubscribe(subscription)
+
+    def _import_state_changed(self, state: dict[str, Any]) -> None:
+        pending = self._pending_viewport
+        if pending is None or state["active"] or state["path"] != pending[0].name:
+            return
+        if state["success"] and state["progress"] >= 1.0:
+            self._apply_import_viewport()
+        elif state["error"]:
+            self._clear_import_viewport()
+
+    def _apply_import_viewport(self) -> None:
+        if self._pending_viewport is None:
+            return
+        dataset, previous_generation = self._pending_viewport
+        try:
+            if lf.get_scene_generation() == previous_generation:
+                return
+            current = lf.dataset_params().data_path
+            if not current or Path(current).resolve() != dataset:
+                self._clear_import_viewport()
+                return
+            # LichtFeld resets the point size when it finishes dataset import.
+            # Adjust the new scene only after that reset has happened.
+            settings = lf.get_render_settings()
+            if settings is None:
+                return
+            settings.voxel_size = MIN_POINT_SIZE
+            settings.camera_frustum_scale = MIN_FRUSTUM_SCALE
+        except Exception as exc:
+            lf.log.warn(f"LingBot-Map could not adjust the imported dataset's viewport: {exc}")
+        self._clear_import_viewport()
 
     def _configure_training_depth(self, dataset: Path, use_depth: bool) -> str:
         lingbot_depth = (dataset / "depths" / DEPTH_MARKER).is_file()
@@ -490,8 +552,11 @@ class LingBotMapPanel(lf.ui.Panel):
         if not self.use_image_dir:
             _, self.fps = ui.input_float("Frames per second", self.fps, 0.25, 1.0, "%.2f")
             self._tooltip(ui, "How often to sample the input video. Lower values use fewer frames.")
-        _, self.max_frames = ui.input_int("Maximum frames", self.max_frames, 1, 50)
-        self._tooltip(ui, "Limits the number of frames passed to LingBot. At least eight usable frames are required.")
+        _, self.auto_frame_count = ui.checkbox("Automatic frame count", self.auto_frame_count)
+        self._tooltip(ui, f"Uses the selected FPS or all source images, up to {AUTO_FRAME_LIMIT:,} frames spread across the full source.")
+        if not self.auto_frame_count:
+            _, self.max_frames = ui.input_int("Maximum frames", self.max_frames, 1, 50)
+            self._tooltip(ui, "Caps frames across the full source. Use a maximum of at least eight frames.")
         _, self.auto_level = ui.checkbox("Auto-level from camera orientation", self.auto_level)
         self._tooltip(ui, "Estimates vertical from the median camera orientation and rotates the cameras and point cloud together.")
         _, self.write_depth_maps = ui.checkbox("Save depth maps for training", self.write_depth_maps)
@@ -513,10 +578,10 @@ class LingBotMapPanel(lf.ui.Panel):
         if self.blur_filter:
             _, self.blur_threshold = ui.input_float("Sharpness threshold", self.blur_threshold, 1.0, 10.0, "%.1f")
         _, self.keyframe_interval = ui.input_int("Keyframe interval", self.keyframe_interval, 1, 10)
-        self._tooltip(ui, "Controls how often a frame stays in LingBot's persistent cache. Raise it to retain fewer keyframes.")
+        self._tooltip(ui, "0 automatically keeps up to 320 keyframes. Set a positive interval to control how often a frame stays in LingBot's GPU cache. All sampled frames are reconstructed.")
         _, self.point_budget = ui.input_int("Initial point budget", self.point_budget, 1000, 10_000)
         _, self.conf_threshold = ui.input_float("Depth confidence threshold", self.conf_threshold, 0.1, 0.5, "%.2f")
-        self._tooltip(ui, "Filters uncertain pixels from both the initial point cloud and saved depth maps.")
+        self._tooltip(ui, "Lower this to keep more low-confidence depth pixels in the point cloud and depth maps. This can recover some surfaces or add noisy points.")
         ui.spacing()
         _, self.model_source = ui.input_text("Model repo ID", self.model_source)
         _, self.offline = ui.checkbox("Use cached weights only", self.offline)
@@ -678,6 +743,8 @@ class LingBotMapPanel(lf.ui.Panel):
             self._open_dataset(dataset, use_depth=use_depth)
             if self.tab == "Open Dataset":
                 self._refresh_datasets()
+        if self._viewport_subscription is None:
+            self._apply_import_viewport()
 
         with ui.column():
             self._draw_section_picker(ui)

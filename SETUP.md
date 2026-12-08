@@ -54,6 +54,17 @@ The elapsed timer starts with frame preparation and stops after dataset export.
 It includes any first-run model download or kernel compilation and stays visible
 after the job finishes. Training time is tracked separately by LichtFeld.
 
+**Automatic frame count** uses the selected video FPS or all images in a folder,
+up to 1,200 frames. At 3 FPS, a 30-second clip gives about 90 frames and a
+five-minute clip gives about 900. Turn off automatic frame count to edit
+**Maximum frames**. If a limit applies, the plugin spreads the samples across
+the full source. Blur filtering can reduce the final count.
+
+In **Advanced settings**, **Keyframe interval** defaults to 0 for automatic
+selection of up to 320 persistent GPU keyframes, within the model's capacity.
+Every sampled frame still produces a prediction. A positive interval overrides
+the automatic selection.
+
 Auto-level estimates vertical from the camera orientations. Depth export saves
 filtered float TIFF sidecars in depths/ and enables **Use Depth Loss** on
 supported LichtFeld builds. Both options are on by default. **Advanced settings**
@@ -64,10 +75,18 @@ The output contains images/, sparse/0/ with camera and point files, and depths/
 when enabled. Depth is in LingBot's reconstruction units. A positive **Depth Loss
 Weight** is required for training to use it.
 
+The streaming model predicts depth in its own scene units and exposes no
+reconstruction-distance setting. The exporter keeps finite positive depths
+above the selected confidence threshold at any distance. A lower **Depth
+confidence threshold** can retain more predicted geometry and may add noise
+to the points and training depth maps.
+
 ## Open Dataset
 
 Select an entry under **Saved reconstructions** or browse to the dataset folder.
 Click **Open Dataset** to import it directly without rerunning reconstruction.
+Plugin imports use **Point Size** 0.001 and **Camera Frustums** scale 0.01.
+You can adjust either value in LichtFeld's **Rendering** panel after import.
 **Use saved depth maps** defaults to on. To generate depth for an older scan
 whose export has no depth folder, use **Reconstruct** and enable **Create a
 separate dataset** in Advanced settings. This preserves the earlier output.
