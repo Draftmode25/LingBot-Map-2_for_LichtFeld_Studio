@@ -13,7 +13,7 @@ from typing import Any
 
 import lichtfeld as lf
 
-from ..colmap import DEPTH_MARKER
+from ..colmap import DEPTH_MARKER, GEOMETRY_PRESETS
 from ..extraction import AUTO_FRAME_LIMIT
 from ..installer import (
     DependencyCheckError,
@@ -23,6 +23,8 @@ from ..installer import (
     MINIMUM_VRAM_GIB,
     MODEL_WEIGHTS_GIB,
     RECOMMENDED_FREE_GIB,
+    activate_plugin_environment,
+    deactivate_plugin_environment,
     hardware_report,
     install_dependencies,
     storage_report,
@@ -34,7 +36,6 @@ DEFAULT_MODEL = "robbyant/lingbot-map-v2-base-streaming"
 MIN_POINT_SIZE = 0.001
 MIN_FRUSTUM_SCALE = 0.01
 TABS = ("Reconstruct", "Open Dataset", "Setup")
-GEOMETRY_PROFILES = ("Balanced", "Nearby surfaces", "Distant surfaces")
 PACKAGES = {
     "torch": "PyTorch",
     "lingbot_map2": "LingBot-Map 2",
@@ -124,6 +125,19 @@ class LingBotMapPanel(lf.ui.Panel):
         }
         #lingbot-navigation.compact { display: none; }
         #lingbot-navigation button { white-space: nowrap; }
+        #im-root .setting-row > .prop-label {
+            width: 84dp;
+            min-width: 0;
+            max-width: 224dp;
+            white-space: normal;
+            word-break: break-word;
+            overflow: visible;
+            text-overflow: clip;
+            line-height: 16dp;
+        }
+        #im-root.labels-medium .setting-row > .prop-label { width: 132dp; }
+        #im-root.labels-large .setting-row > .prop-label { width: 176dp; }
+        #im-root.labels-wide .setting-row > .prop-label { width: 224dp; }
         #im-root .btn--success {
             text-align: center;
             line-height: 20dp;
@@ -138,6 +152,7 @@ class LingBotMapPanel(lf.ui.Panel):
 
     def __init__(self) -> None:
         self.tab = "Reconstruct"
+        self._form_root = None
         self._navigation = None
         self._tab_buttons: dict[str, Any] = {}
         self.video_path = ""
@@ -158,7 +173,7 @@ class LingBotMapPanel(lf.ui.Panel):
         self.keyframe_interval = 0
         self.point_budget = 100_000
         self.conf_threshold = 1.5
-        self.geometry_profile = 0
+        self.geometry_preset = 0
         self.write_depth_maps = True
         self.use_normals = True
         self.auto_level = True
@@ -190,6 +205,7 @@ class LingBotMapPanel(lf.ui.Panel):
         root = doc.get_element_by_id("im-root")
         if root is None:
             return
+        self._form_root = root
         parent = root.parent()
         if parent is None:
             return
@@ -210,12 +226,15 @@ class LingBotMapPanel(lf.ui.Panel):
     def on_unmount(self, _doc: Any) -> None:
         self._tab_buttons.clear()
         self._navigation = None
+        self._form_root = None
 
     @classmethod
     def shutdown(cls) -> None:
         panel = cls._active_panel
         if panel is not None:
-            panel._cancel.set()
+            with panel._lock:
+                panel._cancel.set()
+                deactivate_plugin_environment()
             panel._clear_import_viewport()
             cls._active_panel = None
 
@@ -241,8 +260,7 @@ class LingBotMapPanel(lf.ui.Panel):
     def _busy(self) -> bool:
         return self._worker is not None and self._worker.is_alive()
 
-    def _start_job(self, name: str, work: Callable[[Progress], None]) -> None:
-        self._cancel.clear()
+    def _begin_stage(self, name: str) -> None:
         with self._lock:
             self._job = name
             self._status = "Starting " + name.lower() + "..."
@@ -250,6 +268,10 @@ class LingBotMapPanel(lf.ui.Panel):
             self._failed = False
             self._job_started_at = monotonic()
             self._job_elapsed = None
+
+    def _start_job(self, name: str, work: Callable[[Progress], None]) -> None:
+        self._cancel.clear()
+        self._begin_stage(name)
 
         def progress(fraction: float, message: str) -> None:
             with self._lock:
@@ -260,10 +282,10 @@ class LingBotMapPanel(lf.ui.Panel):
             try:
                 work(progress)
             except InterruptedError:
-                self._status_changed(f"{name} cancelled.")
+                self._status_changed(f"{self._job} cancelled.")
             except Exception as exc:
                 with self._lock:
-                    self._pending_error = f"LingBot-Map {name.lower()} failed: {type(exc).__name__}: {exc}"
+                    self._pending_error = f"LingBot-Map {self._job.lower()} failed: {type(exc).__name__}: {exc}"
                     self._status = _error_message(exc)
                     self._failed = True
             finally:
@@ -303,12 +325,11 @@ class LingBotMapPanel(lf.ui.Panel):
         if not self.auto_frame_count and self.max_frames < 8:
             self._status_changed("Set Maximum frames to at least 8 or turn on automatic frame count.", failed=True)
             return
-        if self._missing_dependencies():
-            self._status_changed("Open Setup to install the reconstruction dependencies.", failed=True)
-            self._select_tab("Setup")
-            return
         if self._hardware and self._hardware.get("supported") is False:
             self._status_changed(str(self._hardware["message"]), failed=True)
+            return
+        needs_install = bool(self._missing_dependencies())
+        if needs_install and not self._check_install_storage():
             return
 
         settings = {
@@ -326,7 +347,7 @@ class LingBotMapPanel(lf.ui.Panel):
             "keyframe_interval": self.keyframe_interval,
             "point_budget": self.point_budget,
             "conf_threshold": self.conf_threshold,
-            "geometry_profile": GEOMETRY_PROFILES[self.geometry_profile],
+            "geometry_preset": GEOMETRY_PRESETS[self.geometry_preset],
             "write_depth_maps": self.write_depth_maps,
             "auto_level": self.auto_level,
         }
@@ -335,28 +356,45 @@ class LingBotMapPanel(lf.ui.Panel):
         use_normals = self.use_normals
 
         def reconstruct(progress: Progress) -> None:
+            if needs_install:
+                self._install_for_session(progress)
+                if self._missing_dependencies():
+                    raise RuntimeError("Dependencies are installed on disk. Restart LichtFeld Studio, then try reconstructing again.")
+                self._begin_stage("Reconstruction")
+                if self._training_active():
+                    raise RuntimeError("Stop training before starting reconstruction.")
             dataset = run_pipeline(settings, self._cancel, progress)
             with self._lock:
                 self._finished_dataset = (dataset, use_depth, use_normals)
                 self._status = "Dataset ready. Opening in LichtFeld..."
                 self._progress = 1.0
 
-        self._start_job("Reconstruction", reconstruct)
+        self._start_job("Installation" if needs_install else "Reconstruction", reconstruct)
 
-    def _start_install(self) -> None:
-        if self._busy():
-            return
+    def _install_for_session(self, progress: Progress) -> None:
+        install_dependencies(self._cancel, progress)
+        with self._lock:
+            if self._cancel.is_set():
+                raise InterruptedError("Dependency installation cancelled")
+            activate_plugin_environment()
+            self._dependencies_cache = None
+
+    def _check_install_storage(self) -> bool:
         if not self._check_storage(force=True):
             self._status_changed("Could not check free disk space.", failed=True)
-            return
+            return False
         if self._storage and not self._storage["package_sufficient"]:
             self._status_changed(f"Free about {ESTIMATED_ENV_GIB:g} GiB on the plugin drive before installing.", failed=True)
+            return False
+        return True
+
+    def _start_install(self) -> None:
+        if self._busy() or not self._check_install_storage():
             return
 
         def install(progress: Progress) -> None:
-            install_dependencies(self._cancel, progress)
-            self._dependencies_cache = None
-            self._status_changed("Dependencies installed. Restart LichtFeld Studio before reconstructing.")
+            self._install_for_session(progress)
+            self._status_changed("Dependencies verified. Restart LichtFeld Studio if you repaired packages that were already in use.")
 
         self._start_job("Installation", install)
 
@@ -547,7 +585,14 @@ class LingBotMapPanel(lf.ui.Panel):
     def _draw_section_picker(self, ui: Any) -> None:
         available = getattr(ui, "get_content_region_avail", lambda: (0.0, 0.0))
         line_height = getattr(ui, "get_text_line_height", lambda: 0.0)
-        compact = available()[0] < max(320.0, 22 * line_height())
+        width = available()[0]
+        if self._form_root is not None:
+            dpi = getattr(ui, "get_dpi_scale", lambda: 1.0)()
+            label_width = width / (dpi or 1.0)
+            self._form_root.set_class("labels-medium", 244 <= label_width < 350)
+            self._form_root.set_class("labels-large", 350 <= label_width < 450)
+            self._form_root.set_class("labels-wide", label_width >= 450)
+        compact = width < max(320.0, 22 * line_height())
         if self._navigation is not None:
             self._navigation.set_class("compact", compact)
         if compact or self._navigation is None:
@@ -577,8 +622,8 @@ class LingBotMapPanel(lf.ui.Panel):
         if not self.auto_frame_count:
             _, self.max_frames = ui.input_int("Maximum frames", self.max_frames, 1, 50)
             self._tooltip(ui, "Caps frames across the full source. Use a maximum of at least eight frames.")
-        _, self.geometry_profile = ui.combo("Geometry preset", self.geometry_profile, list(GEOMETRY_PROFILES))
-        self._tooltip(ui, "Prioritize closer or farther predicted depth when placing initial 3D points. Distant surfaces keeps some lower-confidence points without changing the saved depth maps.")
+        _, self.geometry_preset = ui.combo("Geometry preset", self.geometry_preset, list(GEOMETRY_PRESETS))
+        self._tooltip(ui, "Choose how to spread the initial points across accepted depths. Balanced samples evenly. Nearby and Distant favor one part of the view's depth range.")
         _, self.auto_level = ui.checkbox("Auto-level from camera orientation", self.auto_level)
         self._tooltip(ui, "Estimates vertical from the median camera orientation and rotates the cameras and point cloud together.")
         _, self.write_depth_maps = ui.checkbox("Save depth maps for training", self.write_depth_maps)
@@ -592,7 +637,7 @@ class LingBotMapPanel(lf.ui.Panel):
             row.enabled = not self._busy()
             if self._button(row, "Extract, Reconstruct & Load", "success", full_width=True):
                 self._start_reconstruction()
-            self._tooltip(row, "Opens the result ready for training. Start training in LichtFeld when ready.")
+            self._tooltip(row, "Installs missing dependencies on the first run, including LingBot-Map 2 under CC BY-NC 4.0. Opens the result ready for training.")
 
     def _draw_advanced(self, ui: Any) -> None:
         _, self.force_new_dataset = ui.checkbox("Create a separate dataset", self.force_new_dataset)
@@ -631,7 +676,7 @@ class LingBotMapPanel(lf.ui.Panel):
                 self._open_dataset(self.dataset_path, use_depth=self.use_existing_depth, use_normals=self.use_normals)
 
     def _draw_normal_option(self, ui: Any) -> None:
-        _, self.use_normals = ui.checkbox("Use normal supervision", self.use_normals)
+        _, self.use_normals = ui.checkbox("Use normals", self.use_normals)
         self._tooltip(ui, "LichtFeld uses saved normal maps or generates missing maps when you start training.")
 
     def _draw_setup(self, ui: Any) -> None:

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.8
+
+- Install missing dependencies from **Extract, Reconstruct & Load** and
+  continue reconstruction when setup succeeds.
+- Align file and folder pickers with the other controls at every panel width.
+
+## 0.2.7
+
+- Restore optional geometry presets with the same confidence threshold in
+  every preset. Balanced remains the default.
+- Let field labels grow and wrap with the panel, and rename the normals
+  checkbox to **Use normals**.
+
+## 0.2.6
+
+- Restore the original checkpoint-sized model input and COLMAP camera
+  calibration. The default model uses a 512 × 288 landscape center crop.
+
+## 0.2.5
+
+- Remove the geometry presets and restore even point sampling with a single
+  confidence threshold.
+
+## 0.2.4
+
+- Correct camera focal lengths for square-pixel images so COLMAP frustums
+  match the footage aspect ratio and the initial points use the same calibration.
+
 ## 0.2.3
 
 - Match the streaming model's input to the source aspect ratio, preserving

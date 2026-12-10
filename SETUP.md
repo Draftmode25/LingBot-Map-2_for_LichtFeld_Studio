@@ -20,8 +20,12 @@ Use LichtFeld Studio 0.4.2 or newer with plugin API 1.
 
 3. Find **LingBot-Map-2** in the plugin manager and click **Load** if it is
    inactive. Open the **LingBot-Map 2** viewport tab.
-4. In **Setup**, review the hardware, storage, and **LingBot License**. Select
-   **Install Dependencies**, then restart LichtFeld Studio when setup finishes.
+4. Open **Reconstruct**, select a video or image folder and an output folder, then click
+   **Extract, Reconstruct & Load**. The plugin installs missing dependencies
+   and continues reconstruction when setup succeeds.
+
+Open **Setup** to review hardware, storage, and the **LingBot License** or
+to install or repair dependencies separately.
 
 For a manual Windows installation, extract the GitHub source ZIP and copy the
 folder containing `pyproject.toml` and `__init__.py` under
@@ -75,24 +79,23 @@ The output contains images/, sparse/0/ with camera and point files, and depths/
 when enabled. Depth is in LingBot's reconstruction units. A positive **Depth Loss
 Weight** is required for training to use it.
 
+The default streaming checkpoint uses a 512 × 288 landscape input. LingBot
+center-crops portrait footage for inference. The dataset saves the original
+frames and maps the estimated camera intrinsics back to those frames.
+
 The streaming model predicts depth in its own scene units and exposes no
-reconstruction-distance setting. The plugin matches the model input to the
-source aspect ratio to avoid discarding most of a portrait frame. The
-**Geometry preset** controls how the wrapper places the initial points.
+reconstruction-distance setting. The plugin samples points evenly from the
+valid pixels that pass **Depth confidence threshold** and uses the same
+threshold for the training depth maps. A lower threshold can retain more
+predicted geometry and may add noise.
 
-- **Balanced** samples accepted depth evenly across the processed frame.
-- **Nearby surfaces** uses more of the point budget for the nearer half of each
-  view.
-- **Distant surfaces** prioritizes the farther half and admits some lower
-  confidence depth to the initial points. Try it on walls or other background
-  surfaces. It can add noise, and it can only use depth the model predicts.
+**Geometry preset** changes how the initial point budget is distributed within
+each frame. **Balanced** samples evenly. **Nearby surfaces** and **Distant
+surfaces** favor the nearer or farther half of the accepted depths. All presets
+use the same confidence threshold, camera calibration, and training depth maps.
+Enable **Create a separate dataset** to compare presets on the same clip.
 
-All three presets use the same **Depth confidence threshold** for the training
-depth maps. A lower threshold can retain more predicted geometry and may add
-noise. For footage you already processed, enable **Create a separate dataset**
-to rebuild it with the new aspect ratio or a different preset.
-
-**Use normal supervision** is on by default. On supported LichtFeld builds it
+**Use normals** is on by default. On supported LichtFeld builds it
 enables **Normal Loss** and **Auto-generate Normals**. LichtFeld uses existing
 normal maps and generates missing ones at training start. This can add
 preparation time and affects training rather than LingBot's initial point cloud.

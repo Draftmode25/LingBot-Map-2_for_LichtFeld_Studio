@@ -1,6 +1,6 @@
 [project]
 name = "LingBot-Map-2"
-version = "0.2.3"
+version = "0.2.8"
 description = "Streaming LingBot-Map 2.0 reconstruction to COLMAP for LichtFeld Studio"
 license = "GPL-3.0-only"
 authors = [{ name = "LichtFeld Studio plugin community" }]

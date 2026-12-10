@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 import csv
 import io
+import importlib
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Callable
@@ -25,6 +27,7 @@ LOW_FREE_VRAM_GIB = 6.0
 LINGBOT_REVISION = "6d38be3d17a5ed926d6e1f9edc2eb23e9e7d94cf"
 LINGBOT_ARCHIVE_URL = f"https://github.com/Robbyant/lingbot-map-v2/archive/{LINGBOT_REVISION}.zip"
 Progress = Callable[[float, str], None]
+_added_site_packages: str | None = None
 
 
 class DependencyCheckError(RuntimeError):
@@ -168,6 +171,29 @@ def _python_in_venv() -> Path:
     if os.name == "nt":
         return root / "Scripts" / "python.exe"
     return root / "bin" / "python"
+
+
+def activate_plugin_environment() -> None:
+    """Expose a venv created after LichtFeld loaded the plugin."""
+    global _added_site_packages
+    root = _plugin_root() / ".venv"
+    library = root / "Lib" if os.name == "nt" else root / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}"
+    packages = library / "site-packages"
+    if not packages.is_dir():
+        raise RuntimeError("The plugin's site-packages folder is missing after installation.")
+    entry = str(packages)
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
+        _added_site_packages = entry
+    importlib.invalidate_caches()
+
+
+def deactivate_plugin_environment() -> None:
+    """Remove only the path added by the plugin after installation."""
+    global _added_site_packages
+    if _added_site_packages in sys.path:
+        sys.path.remove(_added_site_packages)
+    _added_site_packages = None
 
 
 def _free_bytes(path: Path) -> int:
@@ -335,7 +361,7 @@ def install_dependencies(cancel: threading.Event, progress: Progress) -> None:
     _check_dependencies(python, root, progress)
     if cancel.is_set():
         raise InterruptedError("Dependency installation cancelled")
-    _emit(progress, 1.0, f"Installation finished. Restart LichtFeld Studio to refresh plugin imports. Model weights (~{MODEL_WEIGHTS_GIB:.1f} GiB) download on the first reconstruction.")
+    _emit(progress, 1.0, f"Dependencies verified. The first reconstruction downloads the model (~{MODEL_WEIGHTS_GIB:.1f} GiB) if needed.")
 
 
 def _check_dependencies(python: Path, root: Path, progress: Progress) -> None:

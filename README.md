@@ -34,11 +34,13 @@ an NVIDIA CUDA GPU with native BF16 support. The plugin checks for at least
    ```
 
 3. Load **LingBot-Map-2** if it is inactive, then open its **LingBot-Map 2** tab.
-   Go to **Setup**, click **Install Dependencies**, and restart LichtFeld Studio
-   when it finishes.
 4. In **Reconstruct**, choose a video or image folder and an output folder. Click
-   **Extract, Reconstruct & Load**. The first run downloads the default model
-   weights if needed. Once the dataset opens, start training in LichtFeld.
+   **Extract, Reconstruct & Load**. The plugin installs missing dependencies
+   and downloads the default model weights on the first run. Once the dataset
+   opens, start training in LichtFeld.
+
+Use **Setup** for hardware and storage checks, the upstream license, and
+manual dependency installation or repair.
 
 ## Documentation
 
