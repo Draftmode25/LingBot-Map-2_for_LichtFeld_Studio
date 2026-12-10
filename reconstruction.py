@@ -11,7 +11,9 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from math import sqrt
 from pathlib import Path
+from statistics import median
 from typing import Any, Callable
 
 try:
@@ -21,6 +23,22 @@ except ImportError:  # Keep the panel importable so it can explain missing deps.
 
 
 Progress = Callable[[float, str], None]
+
+
+def _model_input_size(frame_paths: list[Path]) -> tuple[int, int]:
+    """Match the source aspect ratio within the streaming model's usual pixel budget."""
+    from PIL import Image
+
+    ratios = []
+    for path in frame_paths[::max(1, (len(frame_paths) + 4) // 5)]:
+        with Image.open(path) as image:
+            ratios.append(image.width / image.height)
+    aspect = median(ratios)
+    target_height = min(512.0, 512.0 / aspect, sqrt((512 * 288) / aspect))
+    return (
+        max(16, round(target_height * aspect / 16) * 16),
+        max(16, round(target_height / 16) * 16),
+    )
 
 
 def _prepare_msvc_environment(progress: Progress) -> None:
@@ -307,6 +325,8 @@ def run_streaming(
     records: list[dict[str, np.ndarray]] = []
     processed_width = processed_height = 0
     try:
+        input_width, input_height = _model_input_size(frame_paths)
+        progress(0.20, f"LingBot input {input_width} × {input_height}, fitted to the source aspect ratio.")
         progress(0.205, "Loading LingBot-Map model. On the first run, downloading about 4.5 GiB of weights may take time...")
         if checkpoint:
             if not Path(checkpoint).expanduser().is_file():
@@ -317,11 +337,15 @@ def run_streaming(
                 str(Path(checkpoint).expanduser()),
                 config=str(Path(config).expanduser()),
                 device="cuda:0",
+                width=input_width,
+                height=input_height,
                 depth=True,
                 compile=False,
             )
         else:
-            model = GCRStream.from_pretrained(model_source, local_files_only=offline).to("cuda:0").eval()
+            model = GCRStream.from_pretrained(
+                model_source, local_files_only=offline, width=input_width, height=input_height,
+            ).to("cuda:0").eval()
         progress(0.23, "Model loaded. Initializing streaming inference...")
         processed_width = int(getattr(model, "width", 0))
         processed_height = int(getattr(model, "height", 0))

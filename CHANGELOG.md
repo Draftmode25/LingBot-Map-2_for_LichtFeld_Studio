@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3
+
+- Match the streaming model's input to the source aspect ratio, preserving
+  much more of portrait and non-widescreen footage.
+- Add Balanced, Nearby surfaces, and Distant surfaces presets for the
+  initial point cloud.
+- Enable LichtFeld Studio's normal supervision and automatic generation
+  of missing normal maps by default when importing a dataset.
+
 ## 0.2.2
 
 - Dataset imports apply the smallest point size and camera frustum scale after

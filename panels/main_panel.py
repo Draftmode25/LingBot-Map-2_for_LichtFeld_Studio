@@ -34,6 +34,7 @@ DEFAULT_MODEL = "robbyant/lingbot-map-v2-base-streaming"
 MIN_POINT_SIZE = 0.001
 MIN_FRUSTUM_SCALE = 0.01
 TABS = ("Reconstruct", "Open Dataset", "Setup")
+GEOMETRY_PROFILES = ("Balanced", "Nearby surfaces", "Distant surfaces")
 PACKAGES = {
     "torch": "PyTorch",
     "lingbot_map2": "LingBot-Map 2",
@@ -157,7 +158,9 @@ class LingBotMapPanel(lf.ui.Panel):
         self.keyframe_interval = 0
         self.point_budget = 100_000
         self.conf_threshold = 1.5
+        self.geometry_profile = 0
         self.write_depth_maps = True
+        self.use_normals = True
         self.auto_level = True
         self.use_existing_depth = True
 
@@ -171,7 +174,7 @@ class LingBotMapPanel(lf.ui.Panel):
         self._job_elapsed: float | None = None
         self._failed = False
         self._pending_error: str | None = None
-        self._finished_dataset: tuple[Path, bool] | None = None
+        self._finished_dataset: tuple[Path, bool, bool] | None = None
         self._pending_viewport: tuple[Path, int] | None = None
         self._viewport_subscription: int | None = None
 
@@ -292,7 +295,7 @@ class LingBotMapPanel(lf.ui.Panel):
             self._status_changed(f"Check the source and output paths. {_error_message(exc)}", failed=True)
             return
         if _generated_dataset(destination):
-            self._open_dataset(destination, use_depth=self.write_depth_maps)
+            self._open_dataset(destination, use_depth=self.write_depth_maps, use_normals=self.use_normals)
             return
         if self._training_active():
             self._status_changed("Stop training before starting reconstruction.", failed=True)
@@ -323,16 +326,18 @@ class LingBotMapPanel(lf.ui.Panel):
             "keyframe_interval": self.keyframe_interval,
             "point_budget": self.point_budget,
             "conf_threshold": self.conf_threshold,
+            "geometry_profile": GEOMETRY_PROFILES[self.geometry_profile],
             "write_depth_maps": self.write_depth_maps,
             "auto_level": self.auto_level,
         }
 
         use_depth = self.write_depth_maps
+        use_normals = self.use_normals
 
         def reconstruct(progress: Progress) -> None:
             dataset = run_pipeline(settings, self._cancel, progress)
             with self._lock:
-                self._finished_dataset = (dataset, use_depth)
+                self._finished_dataset = (dataset, use_depth, use_normals)
                 self._status = "Dataset ready. Opening in LichtFeld..."
                 self._progress = 1.0
 
@@ -389,7 +394,7 @@ class LingBotMapPanel(lf.ui.Panel):
         except OSError:
             self._recent_datasets = []
 
-    def _open_dataset(self, path: str | Path, *, use_depth: bool) -> None:
+    def _open_dataset(self, path: str | Path, *, use_depth: bool, use_normals: bool) -> None:
         if not str(path).strip():
             self._status_changed("Choose a dataset folder.", failed=True)
             return
@@ -404,11 +409,12 @@ class LingBotMapPanel(lf.ui.Panel):
                 self._status_changed("Stop the current training run before opening a dataset.", failed=True)
                 return
 
-            detail = self._configure_training_depth(dataset, use_depth)
+            depth_detail = self._configure_training_depth(dataset, use_depth)
+            normal_detail = self._configure_training_normals(use_normals)
             self._watch_import_viewport(dataset)
             lf.load_file(str(dataset), is_dataset=True)
             self.dataset_path = str(dataset)
-            self._status_changed(f"Opening {dataset.name} in LichtFeld." + (f" {detail}" if detail else ""))
+            self._status_changed(" ".join(part for part in (f"Opening {dataset.name} in LichtFeld.", depth_detail, normal_detail) if part))
             lf.log.info(f"LingBot-Map requested dataset import: {dataset}")
         except Exception as exc:
             self._clear_import_viewport()
@@ -493,6 +499,20 @@ class LingBotMapPanel(lf.ui.Panel):
             return "Check Use Depth Loss in the training settings." if has_depth and use_depth else ""
         return ""
 
+    def _configure_training_normals(self, enabled: bool) -> str:
+        try:
+            optimization = lf.optimization_params()
+            if not hasattr(optimization, "normal_auto_generate") or not hasattr(optimization, "use_normal_loss"):
+                return "This LichtFeld build lacks automatic normals." if enabled else ""
+            optimization.normal_auto_generate = enabled
+            if enabled and optimization.normal_loss_weight <= 0:
+                optimization.normal_loss_weight = 0.005  # LichtFeld's default normal loss weight.
+            optimization.use_normal_loss = enabled
+        except Exception as exc:
+            lf.log.warn(f"LingBot-Map could not configure normal supervision: {exc}")
+            return "Check normal supervision in the training settings." if enabled else ""
+        return "Missing normals will be generated at training start." if enabled else ""
+
     @staticmethod
     def _tooltip(ui: Any, message: str) -> None:
         if hasattr(ui, "set_tooltip"):
@@ -557,10 +577,13 @@ class LingBotMapPanel(lf.ui.Panel):
         if not self.auto_frame_count:
             _, self.max_frames = ui.input_int("Maximum frames", self.max_frames, 1, 50)
             self._tooltip(ui, "Caps frames across the full source. Use a maximum of at least eight frames.")
+        _, self.geometry_profile = ui.combo("Geometry preset", self.geometry_profile, list(GEOMETRY_PROFILES))
+        self._tooltip(ui, "Prioritize closer or farther predicted depth when placing initial 3D points. Distant surfaces keeps some lower-confidence points without changing the saved depth maps.")
         _, self.auto_level = ui.checkbox("Auto-level from camera orientation", self.auto_level)
         self._tooltip(ui, "Estimates vertical from the median camera orientation and rotates the cameras and point cloud together.")
         _, self.write_depth_maps = ui.checkbox("Save depth maps for training", self.write_depth_maps)
         self._tooltip(ui, "Exports confidence-filtered depth maps and enables LichtFeld depth supervision on import.")
+        self._draw_normal_option(ui)
 
         if ui.collapsing_header("Advanced settings"):
             self._draw_advanced(ui)
@@ -601,10 +624,15 @@ class LingBotMapPanel(lf.ui.Panel):
         _, self.dataset_path = ui.path_input("Dataset folder", self.dataset_path, folder_mode=True)
         self._tooltip(ui, "Browse to a dataset folder containing images and camera data, or select a saved reconstruction above.")
         _, self.use_existing_depth = ui.checkbox("Use saved depth maps", self.use_existing_depth)
+        self._draw_normal_option(ui)
         with ui.row() as row:
             row.enabled = not self._busy()
             if self._button(row, "Open Dataset", "primary"):
-                self._open_dataset(self.dataset_path, use_depth=self.use_existing_depth)
+                self._open_dataset(self.dataset_path, use_depth=self.use_existing_depth, use_normals=self.use_normals)
+
+    def _draw_normal_option(self, ui: Any) -> None:
+        _, self.use_normals = ui.checkbox("Use normal supervision", self.use_normals)
+        self._tooltip(ui, "LichtFeld uses saved normal maps or generates missing maps when you start training.")
 
     def _draw_setup(self, ui: Any) -> None:
         missing = self._missing_dependencies()
@@ -739,8 +767,8 @@ class LingBotMapPanel(lf.ui.Panel):
         if error:
             lf.log.error(error)
         if finished:
-            dataset, use_depth = finished
-            self._open_dataset(dataset, use_depth=use_depth)
+            dataset, use_depth, use_normals = finished
+            self._open_dataset(dataset, use_depth=use_depth, use_normals=use_normals)
             if self.tab == "Open Dataset":
                 self._refresh_datasets()
         if self._viewport_subscription is None:

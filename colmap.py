@@ -173,6 +173,49 @@ def _write_depth_sidecar(
     return True
 
 
+def _sample_indices(indices: np.ndarray, limit: int) -> np.ndarray:
+    if len(indices) <= limit:
+        return indices
+    return indices[np.linspace(0, len(indices) - 1, limit, dtype=np.int64)]
+
+
+def _seed_indices(
+    depth: np.ndarray,
+    confidence: np.ndarray,
+    finite: np.ndarray,
+    trusted: np.ndarray,
+    limit: int,
+    confidence_threshold: float,
+    profile: str,
+) -> np.ndarray:
+    reliable = np.flatnonzero(trusted)
+    if profile == "Balanced":
+        return _sample_indices(reliable, limit)
+
+    depths = depth.ravel()
+    eligible = reliable
+    if profile == "Distant surfaces":
+        relaxed = min(confidence_threshold, max(1.0, confidence_threshold - 0.25))
+        eligible = np.flatnonzero(finite & (confidence >= relaxed))
+    if not eligible.size:
+        return reliable
+
+    # Depth has model-relative units. Split each view using its own reliable
+    # median and keep some samples on both sides of the split.
+    cutoff = np.median(depths[reliable if reliable.size else eligible])
+    if profile == "Distant surfaces":
+        favored = eligible[depths[eligible] > cutoff]
+        other = reliable[depths[reliable] <= cutoff]
+    else:
+        favored = reliable[depths[reliable] <= cutoff]
+        other = reliable[depths[reliable] > cutoff]
+    favored_limit = min(len(favored), max(math.ceil(2 * limit / 3), limit - len(other)))
+    return np.sort(np.concatenate((
+        _sample_indices(favored, favored_limit),
+        _sample_indices(other, limit - favored_limit),
+    )))
+
+
 def export_colmap(
     output_dir: str | Path,
     frame_paths: list[Path],
@@ -184,6 +227,7 @@ def export_colmap(
     processed_height: int,
     write_depth_maps: bool = True,
     auto_level: bool = True,
+    geometry_profile: str = "Balanced",
 ) -> tuple[int, int]:
     """Write COLMAP, confidence-filtered depth sidecars and return point/depth counts."""
     _require_numpy()
@@ -209,7 +253,8 @@ def export_colmap(
         h, w = depth.shape
         if confidence.shape != (h, w):
             raise ValueError(f"Depth and confidence dimensions differ for {image_path.name}")
-        valid = np.isfinite(depth) & (depth > 0) & np.isfinite(confidence) & (confidence >= confidence_threshold)
+        finite = np.isfinite(depth) & (depth > 0) & np.isfinite(confidence)
+        valid = finite & (confidence >= confidence_threshold)
         source_rgb = _processed_rgb(image_path, processed_width, processed_height)
         if (h, w) != (processed_height, processed_width):
             cv2 = None
@@ -254,14 +299,9 @@ def export_colmap(
         image_lines.append(f"{image_id} {qw:.12f} {qx:.12f} {qy:.12f} {qz:.12f} {tx:.9f} {ty:.9f} {tz:.9f} {camera_id} {image_path.name}")
         image_lines.append("")  # No 2D tracks have been associated yet.
 
-        yy, xx = np.mgrid[0:h, 0:w]
-        indices = np.flatnonzero(valid)
-        if indices.size > per_frame_limit:
-            # Even sampling preserves broad coverage and keeps memory bounded.
-            indices = indices[np.linspace(0, indices.size - 1, per_frame_limit, dtype=np.int64)]
+        indices = _seed_indices(depth, confidence, finite, valid, per_frame_limit, confidence_threshold, geometry_profile)
         if indices.size:
-            y = yy.ravel()[indices].astype(np.float32)
-            x = xx.ravel()[indices].astype(np.float32)
+            y, x = (indices // w).astype(np.float32), (indices % w).astype(np.float32)
             z = depth.ravel()[indices]
             camera_xyz = np.stack(((x - intrinsics[0, 2]) * z / intrinsics[0, 0], (y - intrinsics[1, 2]) * z / intrinsics[1, 1], z), axis=1).astype(np.float64)
             world = camera_xyz @ c2w[:3, :3].T + c2w[:3, 3]

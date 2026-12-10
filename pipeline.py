@@ -92,6 +92,7 @@ def run_pipeline(settings: dict[str, Any], cancel: threading.Event, progress: Pr
         processed_height=height,
         write_depth_maps=bool(settings.get("write_depth_maps", True)),
         auto_level=bool(settings.get("auto_level", True)),
+        geometry_profile=settings.get("geometry_profile", "Balanced"),
     )
     details = f"Wrote COLMAP cameras, poses and {point_count:,} initial points"
     if settings.get("write_depth_maps", True):

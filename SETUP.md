@@ -76,10 +76,26 @@ when enabled. Depth is in LingBot's reconstruction units. A positive **Depth Los
 Weight** is required for training to use it.
 
 The streaming model predicts depth in its own scene units and exposes no
-reconstruction-distance setting. The exporter keeps finite positive depths
-above the selected confidence threshold at any distance. A lower **Depth
-confidence threshold** can retain more predicted geometry and may add noise
-to the points and training depth maps.
+reconstruction-distance setting. The plugin matches the model input to the
+source aspect ratio to avoid discarding most of a portrait frame. The
+**Geometry preset** controls how the wrapper places the initial points.
+
+- **Balanced** samples accepted depth evenly across the processed frame.
+- **Nearby surfaces** uses more of the point budget for the nearer half of each
+  view.
+- **Distant surfaces** prioritizes the farther half and admits some lower
+  confidence depth to the initial points. Try it on walls or other background
+  surfaces. It can add noise, and it can only use depth the model predicts.
+
+All three presets use the same **Depth confidence threshold** for the training
+depth maps. A lower threshold can retain more predicted geometry and may add
+noise. For footage you already processed, enable **Create a separate dataset**
+to rebuild it with the new aspect ratio or a different preset.
+
+**Use normal supervision** is on by default. On supported LichtFeld builds it
+enables **Normal Loss** and **Auto-generate Normals**. LichtFeld uses existing
+normal maps and generates missing ones at training start. This can add
+preparation time and affects training rather than LingBot's initial point cloud.
 
 ## Open Dataset
 
